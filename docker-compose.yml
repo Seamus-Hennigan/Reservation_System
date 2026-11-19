@@ -1,0 +1,44 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: reservation_web
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy                # wait until PostgreSQL accepts connections
+    ports:
+      - "127.0.0.1:8888:80"                       # visit http://localhost:8888 to see the app
+    environment:                                  # consumed by src/db.php (getenv)
+      DB_HOST: db                                 # the db service name on the compose network
+      DB_PORT: 5432                               # container-internal port (not the 3307 host map)
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASS: ${DB_PASSWORD}
+    volumes:
+      - ./src:/var/www/html
+      - ./logs:/var/log/apache2
+      - ./uploads:/var/www/html/uploads
+  
+  
+  
+  db:
+    image: postgres:18.7
+    container_name: reservation_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ./db_data:/var/lib/postgresql
+      - ./sql:/docker-entrypoint-initdb.d:ro 
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
