@@ -15,6 +15,8 @@ function db(): PDO
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES   => false,
         ]);
+        // Tables and functions live in the fanfest schema (sql/01_schema.sql).
+        $pdo->exec('SET search_path = fanfest, public');
     }
     return $pdo;
 }
