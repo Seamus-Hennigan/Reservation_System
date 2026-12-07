@@ -32,5 +32,5 @@ if (!$result['ok']) {
     redirect($back);
 }
 
-flash('info', 'Cancellation requested. Your seat is released once it is processed.');
+flash('info', 'Reservation cancelled. Your seat was returned to the event.');
 redirect($back);

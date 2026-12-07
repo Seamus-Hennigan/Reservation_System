@@ -40,5 +40,5 @@ if (!$result['ok']) {
     redirect('/#request');
 }
 
-flash('info', 'Request received. It is Pending until processed. Not a reservation yet.');
+flash('info', 'Request received. The ticket below shows whether a seat was reserved.');
 redirect('/status.php?id=' . urlencode((string) $result['request_id']));
