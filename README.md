@@ -228,7 +228,8 @@ on the Redis restart, see the finding), `replication_results.txt` **PASS**,
 Milestone 3 docs: [01 heterogeneous integration](Milestone_3/01_heterogeneous_integration.md),
 [02 syllabus coverage](Milestone_3/02_syllabus_coverage.md),
 [03 replication](Milestone_3/03_replication.md),
-[04 incident](Milestone_3/04_incident_ric_flair.md).
+[04 incident](Milestone_3/04_incident_ric_flair.md),
+[05 website screenshots](Milestone_3/05_screenshots.md).
 
 ---
 
@@ -301,7 +302,7 @@ docker exec -it reservation_redis redis-cli --user admin --askpass              
 | [sql/](sql/) | Database setup, run in name order on the first start: env check, schema, demo data, roles, passwords |
 | [sql/tests/verify.sql](sql/tests/verify.sql) | Database tests |
 | [tests/m2/](tests/m2/), [sql/m2/](sql/m2/) | Milestone 2 tests T01–T14 (pytest), and the Milestone 2 SQL: Q01–Q03, the index test and the campus fragments (see [Milestone 2 tests](#milestone-2-tests)) |
-| [tests/m3/](tests/m3/), [Milestone_3/](Milestone_3/), [docker-compose.replica.yml](docker-compose.replica.yml) | Milestone 3 restart, replication and incident scripts with their saved output, and the Milestone 3 docs (see [Milestone 3 tests](#milestone-3-tests)) |
+| [tests/m3/](tests/m3/), [Milestone_3/](Milestone_3/), [docker-compose.replica.yml](docker-compose.replica.yml) | Milestone 3 restart, replication and incident scripts with their saved output, the Milestone 3 docs and the [website screenshots](Milestone_3/05_screenshots.md) (see [Milestone 3 tests](#milestone-3-tests)) |
 | [Init_DB.py](Init_DB.py) | Reloads the database (Reset Option A) |
 | [docker-compose.yml](docker-compose.yml), [Dockerfile](Dockerfile) | Container setup |
 | [.env.example](.env.example) | Template for `.env` |
