@@ -11,3 +11,6 @@ src/uploads/
 # Python virtual environment
 .venv/
 __pycache__/
+
+# pytest (tests/m2)
+.pytest_cache/

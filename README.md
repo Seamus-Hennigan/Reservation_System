@@ -127,6 +127,79 @@ Press `Ctrl+C` to stop following a log.
 
 ---
 
+## Milestone 2 tests
+
+These run against the live system, so start it first (section 2). The Python
+tests send real messages through the Redis queue, and the processor container
+decides them. Each test prints its evidence: request IDs, outcomes, and seat
+counts before and after.
+
+### Python tests (T01–T14)
+
+Once, to install pytest and the Redis and PostgreSQL clients:
+
+```bash
+python3 -m venv .venv              # skip if .venv already exists
+source .venv/bin/activate
+pip install -r tests/requirements.txt
+```
+
+Run all 14 and save the output:
+
+```bash
+source .venv/bin/activate
+pytest -s -v tests/m2/ | tee tests/m2/results.txt
+```
+
+- **Pass:** the last line is `14 passed`. Just above it is
+  `unchanged: the demo data is as it was before the tests`.
+- It takes about 15 seconds. T08 stops the processor container for a few
+  seconds, then starts it again.
+- One file or one test:
+  `pytest -s -v tests/m2/test_t01_t04_requests.py` or
+  `pytest -s -v tests/m2/test_t10_t14_cancels.py::test_t12_cancel_on_full`
+
+| File | Tests |
+|---|---|
+| [test_t01_t04_requests.py](tests/m2/test_t01_t04_requests.py) | T01 concurrency (22 requests, 5 seats), T02 same request_key twice, T03 same attendee twice, T04 failure inside the reservation transaction |
+| [test_t05_t09_failures.py](tests/m2/test_t05_t09_failures.py) | T05 unknown event, T06 unknown attendee, T07 malformed messages, T08 processor stopped, T09 redelivery |
+| [test_t10_t14_cancels.py](tests/m2/test_t10_t14_cancels.py) | T10 cancel, T11 repeated and overlapping cancels, T12 cancel on a full event, T13 bad cancels, T14 failure during a cancel, then retry |
+
+How the tests connect (see [tests/m2/conftest.py](tests/m2/conftest.py)):
+
+- Passwords come from `.env`.
+- **PostgreSQL:** `localhost:$DB_PORT_LOCAL` as `DB_USER`, the same as
+  `Init_DB.py`. T04 also signs in as `fanfest_processor`.
+- **Redis:** it has no host port, so the tests look up the container's address
+  with `docker inspect`. This works with Docker on Linux. On Docker Desktop
+  (macOS or Windows), set `M2_REDIS_HOST` and `M2_REDIS_PORT` to an address
+  that reaches Redis. The tests send as the `web` user (the website's rights)
+  and read the queue as `admin`.
+
+**Clean-up:** each test makes its own `[TEST FIXTURE]` events (codes
+`TST-M2-...`) and uses temporary attendees `TST-9001` to `TST-9025`. Afterwards
+it deletes them with their requests, seats, cancellations and Redis entries, so
+the demo data is left as it was. Request numbers (`REQ-n`) still go up, because
+PostgreSQL never reuses them. Reset Option A starts the numbering again.
+
+### SQL (fragments, Q01–Q03, index test)
+
+Run them in this order. Q03 reads the fragments that `fragments.sql` builds.
+
+```bash
+docker exec reservation_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/m2/fragments.sql'
+docker exec reservation_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/m2/q01_q03.sql'
+docker exec reservation_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/m2/index_test.sql'
+```
+
+| File | What it shows |
+|---|---|
+| [fragments.sql](sql/m2/fragments.sql) | Splits `event` by campus into `fanfest_frag.event_north` and `fanfest_frag.event_south`, and proves the split is disjoint, complete and reconstructable (5 lines with `PASS`). Then it runs one North Campus query and one cross-campus query. The fragments are kept for Q03. Run the file again to refresh them. |
+| [q01_q03.sql](sql/m2/q01_q03.sql) | Q01 is a join with a filter: the door list for one event. Q02 is an aggregate: requests, outcomes and seats per event. Q03 combines the two campus fragments, per campus and in total. |
+| [index_test.sql](sql/m2/index_test.sql) | Generates 250,000 fictional requests and prints the dataset size. Then it runs EXPLAIN ANALYZE before and after an index on `reservation_request(requested_at)` and prints a summary. Everything is rolled back afterwards. |
+
+---
+
 ## 4. Stop
 
 ```bash
@@ -195,6 +268,7 @@ docker exec -it reservation_redis redis-cli --user admin --askpass              
 | [processor/](processor/) | Queue worker (Python) and its Dockerfile |
 | [sql/](sql/) | Database setup, run in name order on the first start: env check, schema, demo data, roles, passwords |
 | [sql/tests/verify.sql](sql/tests/verify.sql) | Database tests |
+| [tests/m2/](tests/m2/), [sql/m2/](sql/m2/) | Milestone 2 tests T01–T14 (pytest), and the Milestone 2 SQL: Q01–Q03, the index test and the campus fragments (see [Milestone 2 tests](#milestone-2-tests)) |
 | [Init_DB.py](Init_DB.py) | Reloads the database (Reset Option A) |
 | [docker-compose.yml](docker-compose.yml), [Dockerfile](Dockerfile) | Container setup |
 | [.env.example](.env.example) | Template for `.env` |

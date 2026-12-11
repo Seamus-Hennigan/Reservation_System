@@ -1,0 +1,5 @@
+# Milestone 2 tests (tests/m2/). Install into the project virtual environment:
+#   source .venv/bin/activate && pip install -r tests/requirements.txt
+pytest>=8.3
+redis>=5.0
+psycopg[binary]>=3.2
