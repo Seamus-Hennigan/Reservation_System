@@ -5,6 +5,7 @@ declare(strict_types=1);
 function render_header(string $title, string $active = 'events'): void
 {
     $down = array_keys(array_filter(get_system_status(), fn ($up) => !$up));
+    $me   = current_attendee();
     ?>
 <!doctype html>
 <html lang="en">
@@ -31,6 +32,15 @@ function render_header(string $title, string $active = 'events'): void
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/></svg>
         Ticket wallet
       </a>
+      <?php if ($me): ?>
+        <span class="nav__user"><?= e($me['first_name'] . ' ' . $me['last_name']) ?><span class="nav__code"><?= e($me['code']) ?></span></span>
+        <form method="post" action="/logout.php" class="nav__form">
+          <?= csrf_field() ?>
+          <button type="submit" class="nav__btn">Sign out</button>
+        </form>
+      <?php else: ?>
+        <a href="/login.php"<?= $active === 'signin' ? ' aria-current="page"' : '' ?>>Sign in</a>
+      <?php endif; ?>
     </nav>
   </div>
 </header>

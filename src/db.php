@@ -5,7 +5,7 @@ function db(): PDO
     static $pdo = null;
     if ($pdo === null) {
         $dsn = sprintf(
-            'pgsql:host=%s;port=%s;dbname=%s',
+            'pgsql:host=%s;port=%s;dbname=%s;connect_timeout=3',
             getenv('DB_HOST'),
             getenv('DB_PORT'),
             getenv('DB_NAME')

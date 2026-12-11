@@ -3,6 +3,7 @@
 
 # runtime data (created by docker compose)
 db_data/
+redis_data/
 logs/
 uploads/
 src/uploads/

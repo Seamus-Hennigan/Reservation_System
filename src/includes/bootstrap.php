@@ -5,6 +5,7 @@ declare(strict_types=1);
 session_start([
     'cookie_httponly' => true,
     'cookie_samesite' => 'Lax',
+    'use_strict_mode' => true,   // ignore session ids the server didn't issue
 ]);
 
 require __DIR__ . '/data.php';
@@ -63,6 +64,72 @@ function redirect(string $to): never
     exit;
 }
 
+// ---------------------------------------------------------------------------
+// Sign-in
+// ---------------------------------------------------------------------------
+
+const SESSION_IDLE_SECONDS = 30 * 60;
+
+/**
+ * The signed-in attendee: ['code' => 'FAN-0001', 'first_name' => ..., 'last_name' => ...],
+ * or null. Signs the attendee out after 30 minutes without a page load.
+ */
+function current_attendee(): ?array
+{
+    $me = $_SESSION['attendee'] ?? null;
+    if (!is_array($me) || !isset($me['code'])) {
+        return null;
+    }
+    if (time() - (int) ($_SESSION['seen'] ?? 0) > SESSION_IDLE_SECONDS) {
+        sign_out();
+        flash('info', 'You were signed out after 30 minutes without activity. Please sign in again.');
+        return null;
+    }
+    $_SESSION['seen'] = time();
+    return $me;
+}
+
+/** Start a signed-in session. A new session id stops session fixation. */
+function sign_in_session(array $attendee): void
+{
+    session_regenerate_id(true);
+    unset($_SESSION['csrf']);
+    $_SESSION['attendee'] = [
+        'code'       => $attendee['attendee_code'],
+        'first_name' => $attendee['first_name'],
+        'last_name'  => $attendee['last_name'],
+    ];
+    $_SESSION['seen'] = time();
+}
+
+function sign_out(): void
+{
+    $_SESSION = [];
+    session_regenerate_id(true);
+}
+
+/** Only local paths ("/..."), never "//other-host" or a full URL. */
+function safe_next(string $next): string
+{
+    return preg_match('#^/(?![/\\\\])[^\x00-\x1f\x7f]*$#', $next) ? $next : '/';
+}
+
+function sign_in_url(string $next = '/'): string
+{
+    return '/login.php?next=' . urlencode(safe_next($next));
+}
+
+/** The signed-in attendee, or redirect to the sign-in page (and back here afterwards). */
+function require_attendee(): array
+{
+    $me = current_attendee();
+    if ($me === null) {
+        $here = $_SERVER['REQUEST_METHOD'] === 'GET' ? (string) ($_SERVER['REQUEST_URI'] ?? '/') : '/';
+        redirect(sign_in_url($here));
+    }
+    return $me;
+}
+
 /** Display info for each status: label, CSS modifier, and what it means for the attendee. */
 function status_info(string $status): array
 {
@@ -72,6 +139,15 @@ function status_info(string $status): array
         'rejected'               => ['Rejected', 'rejected', 'No seat was reserved.'],
         'cancellation_requested' => ['Cancel req.', 'cancelreq', 'Your seat is being released.'],
         'cancelled'              => ['Cancelled', 'cancelled', 'Seat returned to the event. History kept.'],
+        'failed'                 => ['Failed', 'failed', 'Could not be processed. Nothing was reserved or changed. You can send it again.'],
         default                  => ['Unknown', 'pending', 'Status unknown. Treat this as not reserved.'],
     };
+}
+
+/** Link to one request: by request_key when it has one (works while pending), else by REQ-<n>. */
+function status_url(array $request): string
+{
+    return $request['key']
+        ? '/status.php?key=' . urlencode($request['key'])
+        : '/status.php?id=' . urlencode($request['id']);
 }

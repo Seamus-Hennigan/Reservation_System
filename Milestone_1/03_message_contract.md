@@ -10,7 +10,8 @@ request together.
 | Item | Value |
 |---|---|
 | Queue | Redis Stream `fanfest:requests` |
-| Consumer group | `processors` (created with `XGROUP CREATE fanfest:requests processors $ MKSTREAM`) |
+| Consumer group | `processors` (created by the processor with `XGROUP CREATE fanfest:requests processors 0 MKSTREAM`; `0` rather than `$`, so messages queued before the first processor started are still processed) |
+| Access | Redis ACL users: `web` may only `XADD` to this stream; `processor` may read, ack and reclaim it and `XADD` to the DLQ. See TB2 in [01_architecture.md](01_architecture.md). |
 | Consumer name | container hostname, e.g. `reservation_processor-1` |
 | Entry format | One field, `payload`, holding a UTF-8 JSON object (below). Example: `XADD fanfest:requests MAXLEN ~ 100000 * payload '{…}'` |
 | Delivery | At least once. Ack (`XACK`) only after the database transaction commits. |
@@ -72,7 +73,7 @@ messages.
 | `schema_version` | integer | yes | Must equal `1`. Unknown versions → DLQ `unsupported_version`. |
 | `type` | string | yes | `reservation.requested` or `reservation.cancel_requested`. Else → DLQ `unknown_type`. |
 | `request_key` | string (UUID v4) | yes | `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`. Must be new for each user action; a cancel uses a **different** key from the request it cancels. |
-| `attendee_code` | string | yes | Trimmed, upper-cased, then `^(FAN\|TST)-[0-9]{4}$`. Existence and `is_active` are checked by the database, not the message. |
+| `attendee_code` | string | yes | `web` takes it from the signed-in session, never from a form field. Trimmed, upper-cased, then `^(FAN\|TST)-[0-9]{4}$`. Existence and `is_active` are checked by the database, not the message. |
 | `event_code` | string | `requested` only | `^[A-Z0-9-]{3,20}$`. `web` takes it from the event the user picked (by id), never from free text. Existence and open/closed are checked by the database. |
 | `target_request_id` | integer | `cancel_requested` only | 1 ≤ n ≤ 2⁶³−1. `web` only sends it for a request whose status is `confirmed` and whose `attendee_code` matches. The database checks both again. |
 | `channel` | string | yes | One of `web`, `mobile`, `kiosk`, `load_test` (same as the DB `CHECK`). |
@@ -93,12 +94,21 @@ Rules for both sides:
 | Message | Database call (one transaction) | On success |
 |---|---|---|
 | `reservation.requested` | `SELECT * FROM request_reservation(attendee_code, event_code, channel, submitted_at, request_key)` | `XACK`, `DEL fanfest:pending:{request_key}`, `SREM fanfest:attendee:{code}:pending {request_key}` |
-| `reservation.cancel_requested` | `SELECT cancel_reservation_by_request(target_request_id, attendee_code, request_key)` | same |
+| `reservation.cancel_requested` | `SELECT * FROM cancel_reservation_by_request(target_request_id, attendee_code, request_key)` | same |
+
+`cancel_reservation_by_request()` returns one row with `outcome`:
+
+| Cancel `outcome` | Meaning | Seat |
+|---|---|---|
+| `CANCELLED` | Seat released now (or this same cancel `request_key` was already applied: same answer again) | Released |
+| `ALREADY_CANCELLED` | That request's seat was released earlier | Unchanged |
+| `REJECTED_NOT_OWNER` | `target_request_id` belongs to another attendee | Unchanged |
+| `REJECTED_NOT_ACCEPTED` | The target request was rejected, so it never held a seat | Unchanged |
 
 | Database result | Processor action | Retry? |
 |---|---|---|
 | Row returned (any outcome) | Ack; log `request.decided` with `outcome` | No. A rejection is a valid final answer. |
-| `P0002 no_data_found` (unknown attendee or event) | DLQ `unknown_reference`; set pending `status=failed` | No |
+| `P0002 no_data_found` (unknown attendee, event or target request) | DLQ `unknown_reference`; set pending `status=failed` | No |
 | `23xxx` integrity error | DLQ `integrity_error`; set `status=failed` | No |
 | Connection error, serialization failure, timeout | Don't ack; log `request.retry` | Yes, via redelivery, up to 5 deliveries |
 
@@ -140,7 +150,7 @@ queue entry, the processor's work and the database row.
 | `ts` | RFC 3339 UTC | all | |
 | `level` | `info` / `warn` / `error` | all | |
 | `component` | `web` / `processor` | all | |
-| `event` | string | all | `request.received`, `request.invalid`, `request.enqueued`, `request.enqueue_failed`, `request.consumed`, `request.decided`, `request.retry`, `request.dead_lettered`, `request.acked` |
+| `event` | string | all | `request.received`, `request.invalid`, `request.enqueued`, `request.enqueue_failed`, `request.consumed`, `request.decided`, `request.retry`, `request.dead_lettered`, `request.acked`; web sign-in lines: `auth.signed_in`, `auth.sign_in_failed` (with `outcome`, never the login or password), `auth.signed_out` |
 | `request_key` | UUID | all request lines | **Correlation id** |
 | `type` | message type | all request lines | |
 | `stream_id` | Redis id | after enqueue | Links the redeliveries of one entry |

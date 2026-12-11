@@ -1,8 +1,11 @@
 """
 Initialize (or reset) the Campus Fan Fest reservation database.
 
-Runs every .sql file in ./sql in name order (01_schema, 02_seed..., 03_seed...)
-against the PostgreSQL container from docker-compose.yml.
+Runs every .sql file in ./sql in name order (01_schema, 02_seed..., 03_seed...,
+04_roles) against the PostgreSQL container from docker-compose.yml, then sets
+passwords from .env: the app roles fanfest_web and fanfest_processor
+(DB_WEB_PASSWORD, DB_PROCESSOR_PASSWORD), and the sign-in password of every
+demo attendee (DEMO_ATTENDEE_PASSWORD).
 
 WARNING: 01_schema.sql starts with DROP SCHEMA fanfest CASCADE, so running this
 deletes all existing reservations and reloads the demo data.
@@ -18,9 +21,16 @@ import sys
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 ROOT = Path(__file__).parent
 SQL_DIR = ROOT / "sql"
+
+# App role -> .env variable holding its password (roles created by sql/04_roles.sql)
+ROLE_PASSWORDS = {
+    "fanfest_web": "DB_WEB_PASSWORD",
+    "fanfest_processor": "DB_PROCESSOR_PASSWORD",
+}
 
 
 def load_env(path: Path = ROOT / ".env") -> None:
@@ -43,9 +53,13 @@ def main() -> int:
         print(f"No .sql files found in {SQL_DIR}")
         return 1
 
-    missing = [k for k in ("DB_NAME", "DB_USER", "DB_PASSWORD") if not os.getenv(k)]
+    required = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DEMO_ATTENDEE_PASSWORD", *ROLE_PASSWORDS.values())
+    missing = [k for k in required if not os.getenv(k)]
     if missing:
         print(f"Missing {', '.join(missing)} (set them in .env)")
+        return 1
+    if len(os.environ["DEMO_ATTENDEE_PASSWORD"]) < 8:
+        print("DEMO_ATTENDEE_PASSWORD must be at least 8 characters (set it in .env)")
         return 1
 
     if "--yes" not in sys.argv:
@@ -67,6 +81,19 @@ def main() -> int:
         for path in sql_files:
             print(f"Running {path.name}")
             conn.execute(path.read_text())
+        for role, env_var in ROLE_PASSWORDS.items():
+            print(f"Setting password for {role}")
+            conn.execute(
+                sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(os.environ[env_var])
+                )
+            )
+        demo = conn.execute(
+            "SELECT fanfest.set_attendee_password(attendee_code, %s) "
+            "FROM fanfest.attendee WHERE NOT is_test_fixture",
+            (os.environ["DEMO_ATTENDEE_PASSWORD"],),
+        ).fetchall()
+        print(f"Set the demo sign-in password for {len(demo)} attendees")
 
     with psycopg.connect(**conninfo) as conn:
         rows = conn.execute(

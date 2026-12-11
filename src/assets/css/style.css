@@ -58,6 +58,17 @@ a:hover { color: var(--accent-dark); }
 .nav { display: flex; flex-wrap: wrap; gap: 4px; }
 .nav a { min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 12px; color: #C2CAD6; font-weight: 600; text-decoration: none; }
 .nav a:hover, .nav a[aria-current="page"] { color: #fff; text-decoration: underline; text-underline-offset: 6px; }
+.nav__user { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 16px; color: #fff; font-weight: 600; border-left: 1px solid #3E4856; }
+.nav__code { font-family: var(--mono); font-size: 12px; font-weight: 400; color: #C2CAD6; }
+.nav__form { margin: 0; display: flex; }
+.nav__btn { min-height: 44px; padding: 0 12px; border: 0; background: none; color: #C2CAD6; font: inherit; font-weight: 600; cursor: pointer; }
+.nav__btn:hover { color: #fff; text-decoration: underline; text-underline-offset: 6px; }
+
+/* Sign-in page */
+.auth { max-width: 440px; display: flex; flex-direction: column; gap: 16px; }
+.auth > p { margin: 0; }
+.requester { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.requester .mono { color: var(--muted); }
 
 /* Component-down banner */
 .banner { background: var(--accent-wash); border-bottom: 2px solid var(--accent); color: #5A2A10; }
@@ -117,6 +128,7 @@ main { padding-top: 32px; padding-bottom: 48px; }
 .stamp--rejected { color: #fff; background: var(--ink); border-color: var(--ink); }
 .stamp--cancelreq { color: var(--ink-2); border: 2px dashed #8A94A3; }
 .stamp--cancelled { color: var(--muted); background: var(--soft); border-color: var(--soft); text-decoration: line-through; }
+.stamp--failed { color: #9B1C1C; border: 2px dotted #9B1C1C; background: #FDECEC; }
 
 /* Buttons */
 .btn {

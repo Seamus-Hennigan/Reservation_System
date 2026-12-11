@@ -53,7 +53,7 @@ from Redis; nothing pushes work to it.
 
 | Interface | Provider | Consumer | Protocol | Address / name | Operations |
 |---|---|---|---|---|---|
-| Web UI | `web` | Browser | HTTP/1.1 (HTTPS in production behind a proxy) | `http://localhost:8888` | `GET /` (events + my requests), `POST /submit.php` (request a seat), `GET /status.php?key=<request_key>` (one request), `POST /cancel.php` (cancel a seat) |
+| Web UI | `web` | Browser | HTTP/1.1 (HTTPS in production behind a proxy) | `http://localhost:8888` | `GET /` (events; my requests when signed in), `GET`/`POST /login.php` (sign in), `POST /logout.php` (sign out), `POST /submit.php` (request a seat), `GET /status.php?key=<request_key>` (one of my requests), `POST /cancel.php` (cancel my seat). Everything except `GET /` and the sign-in page needs a signed-in attendee. |
 | Request queue | `redis` | `web` (producer), `processor` (consumer) | RESP over TCP | stream `fanfest:requests`, consumer group `processors` | `XADD`, `XREADGROUP`, `XACK`, `XAUTOCLAIM` |
 | Dead-letter queue | `redis` | `processor` | RESP | stream `fanfest:requests:dlq` | `XADD` (processor), read by an operator |
 | Pending status | `redis` | `web` (writes, reads), `processor` (deletes) | RESP | hash `fanfest:pending:{request_key}`, set `fanfest:attendee:{attendee_code}:pending` | `HSET`, `HGETALL`, `SADD`, `SREM`, `DEL`, `EXPIRE` |
@@ -73,7 +73,7 @@ sequenceDiagram
     participant P as processor
     participant D as db
 
-    B->>W: POST /submit.php (attendee_code, event_id, request_key, csrf)
+    B->>W: POST /submit.php (event_id, request_key, csrf; attendee from the signed-in session)
     W->>W: check CSRF, validate fields
     W->>R: XADD fanfest:requests * payload={…request_key…}
     W->>R: HSET fanfest:pending:{request_key} status=pending (EXPIRE 7d)
@@ -121,11 +121,11 @@ database (`request_key` unique), not by the queue.
 
 | # | Boundary | Between | What crosses it | Controls |
 |---|---|---|---|---|
-| TB1 | Internet / attendee → app | Browser → `web` | Form fields, cookies, query strings, all **untrusted** | Session cookie `HttpOnly` + `SameSite=Lax`; CSRF token on every POST; server-side validation of every field (regex, UUID v4 format, event must exist); output escaped with `htmlspecialchars`; Post/Redirect/Get; port bound to `127.0.0.1` in development |
-| TB2 | Edge → internal queue | `web` → `redis` | Validated request messages | `web` is internet-facing and may be compromised, so its Redis ACL user `web` may only `XADD` to `fanfest:requests` and use `fanfest:pending:*`, `fanfest:attendee:*`, and read heartbeat keys. Redis has no host port. |
+| TB1 | Internet / attendee → app | Browser → `web` | Form fields, cookies, query strings, all **untrusted** | **Sign-in**: email or attendee ID + password, checked inside PostgreSQL by `attendee_sign_in()` against a bcrypt hash that never leaves the database; 5 wrong passwords lock the account for 15 minutes; new session id on sign-in, sign-out after 30 minutes idle. The attendee always comes from the session, never from a form field, and every request page checks the request belongs to that attendee (someone else's looks like "not found"). Session cookie `HttpOnly` + `SameSite=Lax`, strict session mode; CSRF token on every POST, including sign-in and sign-out; after sign-in, only redirects to local paths; server-side validation of every field (UUID v4 format, event must exist); output escaped with `htmlspecialchars`; Post/Redirect/Get; port bound to `127.0.0.1` in development |
+| TB2 | Edge → internal queue | `web` → `redis` | Validated request messages | `web` is internet-facing and may be compromised, so its Redis ACL user `web` may only `XADD` to `fanfest:requests`, use `fanfest:pending:*` and `fanfest:attendee:*`, and `SCAN` for heartbeat keys. The `processor` user may only consume, ack and reclaim the request stream, `XADD` to the DLQ, and touch pending, attendee and heartbeat keys. The passwordless `default` user may only `PING` (healthcheck); `admin` is for the operator. ACLs are set on the `redis` service in `docker-compose.yml`; passwords come from `.env`. Redis has no host port. |
 | TB3 | Queue → decision maker | `redis` → `processor` | Messages the processor did not create | The processor **re-validates every message** against the contract ([03_message_contract.md](03_message_contract.md)) and never trusts fields such as status or seat number from the payload. The database makes the decision. |
 | TB4 | App → authoritative data | `processor`, `web` → `db` | SQL calls | Separate least-privilege database roles (below). The processor can only `EXECUTE` the decision functions, and the web role can only `SELECT` views. Neither can `UPDATE`/`DELETE` tables. Constraints and triggers hold even if a role is misused. |
-| TB5 | Operator → database | host → `db` | DDL, resets | Owner role used only from the host via `127.0.0.1:5432`; credentials in `.env` (git-ignored). `Init_DB.py` asks for confirmation because it drops the schema. |
+| TB5 | Operator → database | host → `db` | DDL, resets | The database superuser (`DB_USER` in `.env`, git-ignored) is used only from the host via `127.0.0.1:5432`, never by the apps. Schema objects are owned by the `NOLOGIN` role `fanfest_owner`. `Init_DB.py` asks for confirmation because it drops the schema. |
 
 The compose file uses two networks. `frontend` has `web` only. `backend` has
 `web`, `redis`, `processor` and `db`. Only `web:80` and the admin port
@@ -135,7 +135,7 @@ The compose file uses two networks. `frontend` has `web` only. `backend` has
 
 | Data store | `web` | `processor` | Operator (`Init_DB.py`) | Browser |
 |---|---|---|---|---|
-| **PostgreSQL `fanfest` schema** (authoritative) | **Read only** via role `fanfest_web`: `SELECT` on `v_event_availability`, `v_web_request`. Needed to list events, seats left, and the outcome of a request. | **Execute only** via role `fanfest_processor`: `EXECUTE` on `request_reservation`, `cancel_reservation_by_request`. Functions are `SECURITY DEFINER` (owned by `fanfest_owner`, `search_path` pinned), so the role needs no table privileges. | **Owner** (`fanfest_owner`): create/drop schema, seed data, run verification. | None |
+| **PostgreSQL `fanfest` schema** (authoritative) | **Read only** via role `fanfest_web`: `SELECT` on `v_event_availability`, `v_web_request`, needed to list events, seats left, and the outcome of a request; and `EXECUTE` on `attendee_sign_in()`, which answers yes/no to a sign-in without revealing password hashes. | **Execute only** via role `fanfest_processor`: `EXECUTE` on `request_reservation`, `cancel_reservation_by_request`. Functions are `SECURITY DEFINER` (owned by `fanfest_owner`, `search_path` pinned), so the role needs no table privileges. | **Superuser** (`DB_USER` from `.env`; objects are owned by the `NOLOGIN` role `fanfest_owner`): create/drop schema, seed data, run verification. | None |
 | **Redis** `fanfest:requests` stream | Write (`XADD`) | Read, ack, reclaim (`XREADGROUP`, `XACK`, `XAUTOCLAIM`) | Inspect only (`XINFO`, `XRANGE`) | None |
 | **Redis** `fanfest:requests:dlq` | None | Write | Read and replay | None |
 | **Redis** `fanfest:pending:*`, `fanfest:attendee:*:pending` | Read and write | Delete or set `failed` | — | None |
@@ -149,13 +149,21 @@ messages, but every one of them still goes through the same validation and
 database rules as a normal request. They can't edit seats, counts or the
 audit log.
 
-## 1.6 Current state vs. this design
+## 1.6 Where each part lives in the repository
 
-| Item | Now (repository) | Planned |
-|---|---|---|
-| `web`, `db` containers | Built and running (`docker-compose.yml`) | — |
-| `redis`, `processor` containers, `frontend`/`backend` networks | Not in compose yet | Milestone 2 |
-| Request path | `web` calls `request_reservation()` directly (synchronous). The outcome is the same and the queue is skipped. | Replace the direct call in `src/includes/data.php` with `XADD` |
-| Database roles | App uses the database superuser from `.env` | Create `fanfest_owner`, `fanfest_processor`, `fanfest_web` |
-| Schema | `sql/01`–`04` implement everything in [02_data_model.md](02_data_model.md) except the items marked *planned* there | Milestone 2 |
-| Status page URL | `status.php?id=REQ-<n>` (needs a database id) | `status.php?key=<request_key>` so it works while pending |
+| Item | Implemented in |
+|---|---|
+| `web`, `redis`, `processor`, `db` containers; `frontend`/`backend` networks | `docker-compose.yml`, `Dockerfile` (web), `processor/Dockerfile` |
+| Request path: form → `XADD` → processor → `request_reservation()` | `src/includes/data.php` (producer), `processor/processor.py` (consumer) |
+| Status page by key, so it works while pending | `src/status.php?key=<request_key>` (`?id=REQ-<n>` still works for seed rows, which have no key) |
+| Schema, functions, views | `sql/01_schema.sql`; demo data in `sql/02_*`, `sql/03_*` |
+| Database roles `fanfest_owner`, `fanfest_processor`, `fanfest_web` | `sql/04_roles.sql`; passwords from `.env`, set by `Init_DB.py` (and by `sql/05_passwords.sh` on the first `docker compose up`) |
+| Attendee sign-in | `src/login.php`, `src/logout.php`, session helpers in `src/includes/bootstrap.php`; `attendee_login` table and `attendee_sign_in()` in `sql/01_schema.sql`. Demo attendees get `DEMO_ATTENDEE_PASSWORD` from `.env`. |
+| First-start safety | `sql/00_check_env.sh` stops the first `docker compose up` before anything is created if a `.env` setting can't work; the db healthcheck also requires the `fanfest` schema, so `web` and `processor` don't start against a half-built database |
+| Redis ACL users `default`, `web`, `processor`, `admin` | `redis` service command in `docker-compose.yml`; passwords from `.env` |
+| Verification of the rules in [02_data_model.md](02_data_model.md) §2.5 | `sql/tests/verify.sql` |
+| Required settings | `.env.example` (copy to `.env`) |
+
+Not done yet: HTTPS in front of `web` (production only; until then the session
+cookie isn't marked `Secure`), and self-service account features (registration,
+password reset). The operator sets passwords with `set_attendee_password()`.

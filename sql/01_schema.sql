@@ -11,6 +11,10 @@ DROP SCHEMA IF EXISTS fanfest CASCADE;
 CREATE SCHEMA fanfest;
 SET search_path = fanfest, public;
 
+-- bcrypt password hashing for attendee sign-in (crypt(), gen_salt()).
+-- Lives in public, so it survives the DROP SCHEMA above.
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+
 -- ---------------------------------------------------------------------
 -- Enumerated types
 -- ---------------------------------------------------------------------
@@ -89,6 +93,21 @@ CREATE TABLE attendee (
 CREATE UNIQUE INDEX attendee_email_ci_uq ON attendee (lower(email));
 
 -- ---------------------------------------------------------------------
+-- attendee_login — sign-in credentials, one row per attendee who can sign in
+--   password_hash is bcrypt (pgcrypto). Hashes never leave the database:
+--   the web role can only call attendee_sign_in(), which returns yes/no.
+--   After 5 wrong passwords in a row the account is locked for 15 minutes.
+-- ---------------------------------------------------------------------
+CREATE TABLE attendee_login (
+    attendee_id      integer PRIMARY KEY REFERENCES attendee ON DELETE RESTRICT,
+    password_hash    text NOT NULL CHECK (password_hash LIKE '$2a$%'),
+    failed_attempts  integer NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    locked_until     timestamptz,
+    password_set_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    last_sign_in_at  timestamptz
+);
+
+-- ---------------------------------------------------------------------
 -- reservation_request — immutable log of EVERY request and its outcome
 -- ---------------------------------------------------------------------
 CREATE TABLE reservation_request (
@@ -102,7 +121,7 @@ CREATE TABLE reservation_request (
     outcome_detail  text,
     -- idempotency key sent by the web form: resubmitting the same form
     -- returns the original request instead of logging a new one
-    request_key     uuid UNIQUE,
+    request_key     uuid CONSTRAINT reservation_request_key_uq UNIQUE,
 
     -- target for the composite FK from reservation (see below)
     CONSTRAINT reservation_request_link_uq
@@ -133,6 +152,19 @@ CREATE TABLE reservation (
         ON DELETE RESTRICT
 );
 CREATE INDEX reservation_attendee_ix ON reservation (attendee_id);
+
+-- ---------------------------------------------------------------------
+-- reservation_cancellation — append-only log of seats given back
+--   * request_id UNIQUE: an accepted request's seat is released at most once
+--   * request_key UNIQUE: the same cancel message is never applied twice
+--   Written only by cancel_reservation_by_request().
+-- ---------------------------------------------------------------------
+CREATE TABLE reservation_cancellation (
+    cancellation_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    request_id       bigint NOT NULL UNIQUE REFERENCES reservation_request ON DELETE RESTRICT,
+    request_key      uuid UNIQUE,
+    cancelled_at     timestamptz NOT NULL DEFAULT clock_timestamp()
+);
 
 -- ---------------------------------------------------------------------
 -- Triggers: keep event.reserved_count in sync and protect it
@@ -188,7 +220,7 @@ FOR EACH ROW EXECUTE FUNCTION trg_event_protect_count();
 CREATE FUNCTION trg_request_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path = fanfest, pg_temp AS $$
 BEGIN
-    RAISE EXCEPTION 'reservation_request rows are an audit log and cannot be updated'
+    RAISE EXCEPTION '% rows are an audit log and cannot be updated', TG_TABLE_NAME
         USING ERRCODE = 'integrity_constraint_violation';
 END $$;
 
@@ -196,11 +228,17 @@ CREATE TRIGGER reservation_request_immutable_bu
 BEFORE UPDATE ON reservation_request
 FOR EACH ROW EXECUTE FUNCTION trg_request_immutable();
 
+CREATE TRIGGER reservation_cancellation_immutable_bu
+BEFORE UPDATE ON reservation_cancellation
+FOR EACH ROW EXECUTE FUNCTION trg_request_immutable();
+
 -- ---------------------------------------------------------------------
 -- request_reservation(): the ONLY supported way to request a seat.
 --   Locks the event row (SELECT ... FOR UPDATE) so concurrent requests
 --   for the same event are evaluated one at a time, logs every request,
 --   and creates a reservation only when the request is accepted.
+--   sql/04_roles.sql makes it SECURITY DEFINER and grants it to the
+--   processor role only.
 -- ---------------------------------------------------------------------
 CREATE FUNCTION request_reservation(
     p_attendee_code text,
@@ -273,7 +311,76 @@ BEGIN
     RETURN QUERY SELECT v_req, v_out, v_det;
 END $$;
 
--- Cancel a held seat (frees capacity via the delete trigger).
+-- ---------------------------------------------------------------------
+-- cancel_reservation_by_request(): the supported way to cancel a seat.
+--   Cancels by the ACCEPTED request that created the seat, never by
+--   attendee + event, so a late or repeated cancel can't release a seat
+--   the attendee booked again afterwards. Locks the event row like
+--   request_reservation(). Returns a row for every decision:
+--     CANCELLED              seat released now (or this same cancel key
+--                            was already applied: same answer again)
+--     ALREADY_CANCELLED      that request's seat was released earlier
+--     REJECTED_NOT_OWNER     request belongs to another attendee
+--     REJECTED_NOT_ACCEPTED  request was rejected, so it never held a seat
+--   Unknown request id or attendee code raises no_data_found (P0002).
+-- ---------------------------------------------------------------------
+CREATE FUNCTION cancel_reservation_by_request(
+    p_request_id    bigint,
+    p_attendee_code text,
+    p_request_key   uuid DEFAULT NULL
+) RETURNS TABLE (request_id bigint, outcome text, outcome_detail text)
+LANGUAGE plpgsql SET search_path = fanfest, pg_temp AS $$
+DECLARE
+    v_req   reservation_request%ROWTYPE;
+    v_att   attendee%ROWTYPE;
+    v_code  text;
+BEGIN
+    SELECT * INTO v_req FROM reservation_request rr WHERE rr.request_id = p_request_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Unknown request %', p_request_id
+            USING ERRCODE = 'no_data_found';
+    END IF;
+
+    SELECT * INTO v_att FROM attendee a WHERE a.attendee_code = p_attendee_code;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Unknown attendee code %', p_attendee_code
+            USING ERRCODE = 'no_data_found';
+    END IF;
+
+    -- Same lock as request_reservation(): one decision per event at a time.
+    SELECT e.event_code INTO v_code FROM event e WHERE e.event_id = v_req.event_id FOR UPDATE;
+
+    -- This cancel message was already applied: give the same answer again.
+    IF p_request_key IS NOT NULL THEN
+        RETURN QUERY
+            SELECT c.request_id, 'CANCELLED'::text, 'Already applied for this request_key'::text
+              FROM reservation_cancellation c
+             WHERE c.request_key = p_request_key;
+        IF FOUND THEN
+            RETURN;
+        END IF;
+    END IF;
+
+    IF v_req.attendee_id <> v_att.attendee_id THEN
+        RETURN QUERY SELECT p_request_id, 'REJECTED_NOT_OWNER'::text,
+                            'Request belongs to another attendee'::text;
+    ELSIF v_req.outcome <> 'ACCEPTED' THEN
+        RETURN QUERY SELECT p_request_id, 'REJECTED_NOT_ACCEPTED'::text,
+                            'Request was not accepted, so it holds no seat'::text;
+    ELSIF NOT EXISTS (SELECT 1 FROM reservation r WHERE r.request_id = p_request_id) THEN
+        RETURN QUERY SELECT p_request_id, 'ALREADY_CANCELLED'::text,
+                            'Seat was already released'::text;
+    ELSE
+        DELETE FROM reservation r WHERE r.request_id = p_request_id;
+        INSERT INTO reservation_cancellation (request_id, request_key)
+        VALUES (p_request_id, p_request_key);
+        RETURN QUERY SELECT p_request_id, 'CANCELLED'::text,
+                            format('Seat released for %s', v_code);
+    END IF;
+END $$;
+
+-- Operator tool: cancel by attendee + event (frees capacity via the delete
+-- trigger). Not granted to the app roles; apps use cancel_reservation_by_request().
 CREATE FUNCTION cancel_reservation(p_attendee_code text, p_event_code text)
 RETURNS boolean
 LANGUAGE plpgsql SET search_path = fanfest, pg_temp AS $$
@@ -289,10 +396,102 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------
+-- Sign-in
+-- ---------------------------------------------------------------------
+
+-- set_attendee_password(): operator tool (Init_DB.py, sql/05_passwords.sh).
+-- Not granted to the app roles.
+CREATE FUNCTION set_attendee_password(p_attendee_code text, p_password text)
+RETURNS void
+LANGUAGE plpgsql SET search_path = fanfest, pg_temp AS $$
+DECLARE v_id integer;
+BEGIN
+    IF p_password IS NULL OR length(p_password) < 8 THEN
+        RAISE EXCEPTION 'Password must be at least 8 characters'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    SELECT a.attendee_id INTO v_id FROM attendee a WHERE a.attendee_code = p_attendee_code;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Unknown attendee code %', p_attendee_code
+            USING ERRCODE = 'no_data_found';
+    END IF;
+    INSERT INTO attendee_login (attendee_id, password_hash)
+    VALUES (v_id, public.crypt(p_password, public.gen_salt('bf', 10)))
+    ON CONFLICT (attendee_id) DO UPDATE
+       SET password_hash   = EXCLUDED.password_hash,
+           failed_attempts = 0,
+           locked_until    = NULL,
+           password_set_at = clock_timestamp();
+END $$;
+
+-- ---------------------------------------------------------------------
+-- attendee_sign_in(): the web's only way to check a password.
+--   p_login is an email (any case) or an attendee code. Returns one row:
+--     OK        password correct; attendee_code and name filled in
+--     INVALID   unknown login, no password set, or wrong password
+--     LOCKED    5 wrong passwords in a row; try again after 15 minutes
+--     INACTIVE  password correct, but the attendee account is inactive
+--   An unknown login still runs one bcrypt hash, so response time doesn't
+--   reveal which logins exist.
+--   sql/04_roles.sql makes it SECURITY DEFINER and grants it to fanfest_web.
+-- ---------------------------------------------------------------------
+CREATE FUNCTION attendee_sign_in(p_login text, p_password text)
+RETURNS TABLE (outcome text, attendee_code text, first_name text, last_name text)
+LANGUAGE plpgsql SET search_path = fanfest, pg_temp AS $$
+DECLARE
+    c_max_failures constant integer  := 5;
+    c_lock_for     constant interval := '15 minutes';
+    v_att     attendee%ROWTYPE;
+    v_hash    text;
+    v_locked  timestamptz;
+BEGIN
+    SELECT a.* INTO v_att
+      FROM attendee a
+     WHERE a.attendee_code = upper(btrim(p_login))
+        OR lower(a.email)  = lower(btrim(p_login));
+    IF FOUND THEN
+        -- Row lock: concurrent attempts for one account are counted one at a time.
+        SELECT l.password_hash, l.locked_until INTO v_hash, v_locked
+          FROM attendee_login l
+         WHERE l.attendee_id = v_att.attendee_id
+           FOR UPDATE;
+    END IF;
+
+    IF v_hash IS NULL THEN
+        PERFORM public.crypt(coalesce(p_password, ''), public.gen_salt('bf', 10));
+        RETURN QUERY SELECT 'INVALID'::text, NULL::text, NULL::text, NULL::text;
+        RETURN;
+    END IF;
+
+    IF v_locked > clock_timestamp() THEN
+        RETURN QUERY SELECT 'LOCKED'::text, NULL::text, NULL::text, NULL::text;
+        RETURN;
+    END IF;
+
+    IF v_hash IS DISTINCT FROM public.crypt(coalesce(p_password, ''), v_hash) THEN
+        UPDATE attendee_login l
+           SET failed_attempts = CASE WHEN l.failed_attempts + 1 >= c_max_failures
+                                      THEN 0 ELSE l.failed_attempts + 1 END,
+               locked_until    = CASE WHEN l.failed_attempts + 1 >= c_max_failures
+                                      THEN clock_timestamp() + c_lock_for END
+         WHERE l.attendee_id = v_att.attendee_id;
+        RETURN QUERY SELECT 'INVALID'::text, NULL::text, NULL::text, NULL::text;
+    ELSIF NOT v_att.is_active THEN
+        RETURN QUERY SELECT 'INACTIVE'::text, NULL::text, NULL::text, NULL::text;
+    ELSE
+        UPDATE attendee_login l
+           SET failed_attempts = 0, locked_until = NULL, last_sign_in_at = clock_timestamp()
+         WHERE l.attendee_id = v_att.attendee_id;
+        RETURN QUERY SELECT 'OK'::text, v_att.attendee_code, v_att.first_name, v_att.last_name;
+    END IF;
+END $$;
+
+-- ---------------------------------------------------------------------
 -- Reporting views
 -- ---------------------------------------------------------------------
 CREATE VIEW v_event_availability AS
-SELECT e.event_code,
+SELECT e.event_id,
+       e.event_code,
        e.event_name,
        l.location_name                          AS campus_location,
        e.capacity,
@@ -322,8 +521,10 @@ GROUP BY e.event_code, e.event_name;
 -- One row per request in the shape the website uses (src/includes/data.php).
 --   status: confirmed | rejected | cancelled
 --   An ACCEPTED request whose seat was later released is 'cancelled'.
+--   request_key lets the status page find a request it first saw in Redis.
 CREATE VIEW v_web_request AS
 SELECT rr.request_id,
+       rr.request_key,
        a.attendee_code,
        e.event_id,
        e.event_code,

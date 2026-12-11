@@ -8,37 +8,160 @@ services:
     depends_on:
       db:
         condition: service_healthy                # wait until PostgreSQL accepts connections
+      redis:
+        condition: service_healthy                # wait until the queue accepts connections
     ports:
       - "127.0.0.1:8888:80"                       # visit http://localhost:8888 to see the app
-    environment:                                  # consumed by src/db.php (getenv)
+    environment:                                  # consumed by src/db.php and src/redis.php (getenv)
       DB_HOST: db                                 # the db service name on the compose network
       DB_PORT: 5432                               # container-internal port (not the 3307 host map)
       DB_NAME: ${DB_NAME}
-      DB_USER: ${DB_USER}
-      DB_PASS: ${DB_PASSWORD}
+      DB_USER: fanfest_web                        # read-only role: SELECT on two views (sql/04_roles.sql)
+      DB_PASS: ${DB_WEB_PASSWORD:?set DB_WEB_PASSWORD in .env}
+      REDIS_HOST: redis                           # the redis service name on the backend network
+      REDIS_PORT: 6379
+      REDIS_USER: web                             # Redis ACL user (see the redis service)
+      REDIS_PASSWORD: ${REDIS_WEB_PASSWORD:?set REDIS_WEB_PASSWORD in .env}
     volumes:
       - ./src:/var/www/html
       - ./logs:/var/log/apache2
       - ./uploads:/var/www/html/uploads
-  
-  
-  
+    networks:
+      - frontend
+      - backend
+
+  redis:
+    image: redis:7
+    container_name: reservation_redis
+    restart: unless-stopped
+    # AOF on, so queued requests survive a Redis restart.
+    # ACL users (Milestone_1/01_architecture.md, TB2). One token per list item:
+    #   default    no password, PING only (used by the healthcheck)
+    #   web        XADD to the request stream only; read/write pending + attendee keys; SCAN for heartbeats
+    #   processor  read/ack/claim the request stream; XADD to the DLQ only; pending, attendee, heartbeat keys
+    #   admin      everything, for the operator: docker exec -it reservation_redis redis-cli --user admin --askpass
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --user
+      - default
+      - reset
+      - "on"
+      - nopass
+      - +ping
+      - --user
+      - web
+      - reset
+      - "on"
+      - ">${REDIS_WEB_PASSWORD:?set REDIS_WEB_PASSWORD in .env}"
+      - ~fanfest:pending:*
+      - ~fanfest:attendee:*
+      - +ping
+      - +hgetall
+      - +hset
+      - +hmset
+      - +expire
+      - +smembers
+      - +sadd
+      - +srem
+      - +scan
+      - (~fanfest:requests +xadd)
+      - --user
+      - processor
+      - reset
+      - "on"
+      - ">${REDIS_PROCESSOR_PASSWORD:?set REDIS_PROCESSOR_PASSWORD in .env}"
+      - ~fanfest:requests
+      - +ping
+      - +client|setinfo
+      - +xgroup|create
+      - +xreadgroup
+      - +xack
+      - +xautoclaim
+      - +xpending
+      - (~fanfest:requests:dlq +xadd)
+      - (~fanfest:pending:* ~fanfest:attendee:* +exists +hset +del +srem)
+      - (~fanfest:processor:heartbeat:* +set +del)
+      - --user
+      - admin
+      - reset
+      - "on"
+      - ">${REDIS_ADMIN_PASSWORD:?set REDIS_ADMIN_PASSWORD in .env}"
+      - ~*
+      - "&*"
+      - +@all
+    volumes:
+      - ./redis_data:/data
+    # no ports: Redis is reachable only on the backend network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks:
+      - backend
+
+  processor:
+    build:
+      context: ./processor
+      dockerfile: Dockerfile
+    container_name: reservation_processor           # remove this line to run several replicas
+    hostname: reservation_processor-1               # used as the Redis consumer name
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME}
+      DB_USER: fanfest_processor                  # EXECUTE on the two decision functions only
+      DB_PASS: ${DB_PROCESSOR_PASSWORD:?set DB_PROCESSOR_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_USER: processor
+      REDIS_PASSWORD: ${REDIS_PROCESSOR_PASSWORD:?set REDIS_PROCESSOR_PASSWORD in .env}
+    networks:
+      - backend
+
   db:
     image: postgres:18.7
     container_name: reservation_db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER}
+      POSTGRES_USER: ${DB_USER}                   # superuser: operator / Init_DB.py only, never the apps
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME}
+      # read by sql/05_passwords.sh on first start
+      DB_WEB_PASSWORD: ${DB_WEB_PASSWORD:?set DB_WEB_PASSWORD in .env}
+      DB_PROCESSOR_PASSWORD: ${DB_PROCESSOR_PASSWORD:?set DB_PROCESSOR_PASSWORD in .env}
+      DEMO_ATTENDEE_PASSWORD: ${DEMO_ATTENDEE_PASSWORD:?set DEMO_ATTENDEE_PASSWORD in .env}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DB_PORT_LOCAL:-5432}:5432"   # admin only (Init_DB.py / psql from the host); set DB_PORT_LOCAL in .env if 5432 is taken
     volumes:
       - ./db_data:/var/lib/postgresql
-      - ./sql:/docker-entrypoint-initdb.d:ro 
+      - ./sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # healthy = accepting connections AND the fanfest schema exists, so a failed
+      # first start (see sql/00_check_env.sh) keeps web and processor from starting
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" &&
+          psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAc
+          "SELECT 1 FROM pg_namespace WHERE nspname = 'fanfest'" | grep -q 1
       interval: 5s
       timeout: 5s
       retries: 30
       start_period: 30s
+    networks:
+      - backend
+
+networks:
+  frontend:                                       # browser-facing: web only
+  backend:                                        # web, redis, processor, db

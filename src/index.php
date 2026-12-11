@@ -2,14 +2,10 @@
 declare(strict_types=1);
 require __DIR__ . '/includes/bootstrap.php';
 
-// The attendee whose wallet is shown: ?attendee=... sets it for the session.
-if (isset($_GET['attendee']) && is_string($_GET['attendee'])) {
-    $_SESSION['attendee'] = trim($_GET['attendee']);
-}
-$attendee = $_SESSION['attendee'] ?? '';
-
+// Events are public; requesting a seat and the ticket wallet need a signed-in attendee.
+$me       = current_attendee();
 $events   = get_events();
-$requests = $attendee !== '' ? get_requests_for($attendee) : [];
+$requests = $me ? get_requests_for($me['code']) : [];
 $flash    = take_flash();
 $old      = $flash['old'] ?? [];
 
@@ -46,7 +42,8 @@ render_header('Events', 'events');
         <?php if ($full): ?>
           <span class="btn btn--off" aria-disabled="true">Sold out</span>
         <?php else: ?>
-          <a class="btn" href="/?event=<?= e($ev['id']) ?>#request">Request seat</a>
+          <?php $here = '/?event=' . $ev['id'] . '#request'; ?>
+          <a class="btn" href="<?= e($me ? $here : sign_in_url($here)) ?>">Request seat</a>
         <?php endif; ?>
       </div>
     </article>
@@ -61,13 +58,15 @@ render_header('Events', 'events');
         <p class="notice notice--<?= e($flash['type']) ?>" role="<?= $flash['type'] === 'error' ? 'alert' : 'status' ?>"><?= e($flash['message']) ?></p>
       <?php endif; ?>
 
+      <?php if (!$me): ?>
+        <p class="muted">Sign in to request a seat.</p>
+        <a class="btn btn--lg" href="<?= e(sign_in_url('/#request')) ?>">Sign in</a>
+      <?php else: ?>
       <form method="post" action="/submit.php" class="form">
         <?= csrf_field() ?>
         <input type="hidden" name="request_key" value="<?= e($old['request_key'] ?? new_request_key()) ?>">
-        <label class="field">Attendee ID
-          <input name="attendee_id" class="mono" required maxlength="32" autocomplete="off"
-                 value="<?= e($old['attendee_id'] ?? $attendee) ?>">
-        </label>
+        <p class="small requester">Requesting as <strong><?= e($me['first_name'] . ' ' . $me['last_name']) ?></strong>
+          <span class="mono"><?= e($me['code']) ?></span></p>
         <label class="field">Event
           <select name="event_id" required>
             <option value="">Choose an event</option>
@@ -81,25 +80,20 @@ render_header('Events', 'events');
         <button type="submit" class="btn btn--lg">Send request</button>
         <p class="muted small">Your ticket shows Pending until it's processed. Sending the same request twice won't book two seats.</p>
       </form>
+      <?php endif; ?>
     </section>
 
     <section id="wallet" aria-labelledby="wallet-h" class="wallet">
       <h2 id="wallet-h" class="h2">Ticket wallet</h2>
 
-      <form method="get" action="/#wallet" class="lookup">
-        <label class="sr-only" for="lookup-id">Attendee ID</label>
-        <input id="lookup-id" name="attendee" class="mono" placeholder="Attendee ID" maxlength="32" value="<?= e($attendee) ?>">
-        <button type="submit" class="btn btn--ghost">Show</button>
-      </form>
-
-      <?php if ($attendee === ''): ?>
-        <p class="muted small">Enter your attendee ID to see your tickets.</p>
+      <?php if (!$me): ?>
+        <p class="muted small"><a href="<?= e(sign_in_url('/#wallet')) ?>">Sign in</a> to see your tickets.</p>
       <?php elseif (!$requests): ?>
-        <p class="muted small">No requests for <?= e($attendee) ?> yet.</p>
+        <p class="muted small">You have no requests yet.</p>
       <?php endif; ?>
 
       <?php foreach ($requests as $r): [, , $meaning] = status_info($r['status']); ?>
-        <a class="stub" href="/status.php?id=<?= urlencode($r['id']) ?>">
+        <a class="stub" href="<?= e(status_url($r)) ?>">
           <span class="stub__text">
             <span class="mono-label"><?= e($r['id']) ?></span>
             <span class="stub__event"><?= e($r['event_name']) ?></span>
