@@ -1,0 +1,46 @@
+# Milestone 3 replication demo: a TEMPORARY read-only Redis replica of the main
+# Redis. Used only by tests/m3/replication.sh, never by `docker compose up`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.replica.yml up -d --no-deps redis-replica
+#
+# - It copies the primary (`redis`) over the backend network, logging in as the
+#   primary's `admin` ACL user.
+# - It has no volume and no AOF. It is thrown away after the demo.
+# - Its own `default` user may only read (+@read), so nothing can write to it.
+# - Same host and same Docker engine as the primary, so this shows replication,
+#   not protection against host failure (see Milestone_3/03_replication.md).
+services:
+  redis-replica:
+    image: redis:7
+    container_name: reservation_redis_replica
+    restart: "no"
+    command:
+      - redis-server
+      - --replicaof
+      - redis
+      - "6379"
+      - --masteruser
+      - admin
+      - --masterauth
+      - "${REDIS_ADMIN_PASSWORD:?set REDIS_ADMIN_PASSWORD in .env}"
+      - --replica-read-only
+      - "yes"
+      - --replica-serve-stale-data
+      - "yes"
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --user
+      - default
+      - reset
+      - "on"
+      - nopass
+      - ~*
+      - "&*"
+      - +@read
+      - +ping
+      - +info
+      - +role
+    networks:
+      - backend

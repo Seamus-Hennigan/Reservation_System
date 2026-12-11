@@ -1,0 +1,63 @@
+------------------------------------------------------------------------
+Milestone 3 restart test   2026-12-11T05:09:27.693Z
+------------------------------------------------------------------------
+  reservation_web        running
+  reservation_processor  running
+  reservation_db         healthy
+  reservation_redis      healthy
+
+Redis persistence, live values (CONFIG GET):
+  appendonly	yes
+  appendfsync	everysec
+  save	3600 1 300 100 60 10000
+  dir	/data
+  aof_enabled: 1
+------------------------------------------------------------------------
+Step 1: make one confirmed reservation
+2026-12-11T05:09:28.895Z  web     XADD fanfest:requests id=1796965768677-0 request_key=e38af5cc-20ec-4cf2-bf96-21f48e3396a4 event=TST-M3-RST-A1E8 attendee=TST-9101
+2026-12-11T05:09:28.973Z  db      request_id=REQ-163 outcome=ACCEPTED
+2026-12-11T05:09:29.047Z  db      reservation 109 reserved_at=2026-12-11 05:09:28.627+00
+------------------------------------------------------------------------
+Step 2: leave one message pending on fanfest:m3:probe (group m3probe)
+2026-12-11T05:09:29.207Z  redis   probe message 1796965769151-0 delivered to consumer m3-holder, not acked
+------------------------------------------------------------------------
+Before any restart
+  confirmed record : SURVIVED  (reservation 109 REQ-163 ACCEPTED, seats 1/5)
+  pending message  : SURVIVED  (1796965769151-0 still pending for m3-holder)
+  real queue       : fanfest:requests length=7, unacked in group processors=0, fanfest:pending:* hashes=1
+------------------------------------------------------------------------
+Restart: docker compose restart web
+2026-12-11T05:09:29.642Z  restarting web
+2026-12-11T05:09:32.135Z  web is back: running  (started 2026-12-11T01:14:02.453170843Z -> 2026-12-11T05:09:30.92038377Z)
+  confirmed record : SURVIVED  (reservation 109 REQ-163 ACCEPTED, seats 1/5)
+  pending message  : SURVIVED  (1796965769151-0 still pending for m3-holder)
+  real queue       : fanfest:requests length=7, unacked in group processors=0, fanfest:pending:* hashes=1
+------------------------------------------------------------------------
+Restart: docker compose restart processor
+2026-12-11T05:09:32.604Z  restarting processor
+2026-12-11T05:09:35.146Z  processor is back: running  (started 2026-12-11T05:00:37.613844685Z -> 2026-12-11T05:09:33.881346859Z)
+  confirmed record : SURVIVED  (reservation 109 REQ-163 ACCEPTED, seats 1/5)
+  pending message  : SURVIVED  (1796965769151-0 still pending for m3-holder)
+  real queue       : fanfest:requests length=7, unacked in group processors=0, fanfest:pending:* hashes=1
+------------------------------------------------------------------------
+Restart: docker compose restart db
+2026-12-11T05:09:35.593Z  restarting db
+2026-12-11T05:09:41.150Z  db is back: healthy  (started 2026-12-11T01:13:56.679667935Z -> 2026-12-11T05:09:35.896830241Z)
+  confirmed record : SURVIVED  (reservation 109 REQ-163 ACCEPTED, seats 1/5)
+  pending message  : SURVIVED  (1796965769151-0 still pending for m3-holder)
+  real queue       : fanfest:requests length=7, unacked in group processors=0, fanfest:pending:* hashes=1
+------------------------------------------------------------------------
+Restart: docker compose restart redis
+2026-12-11T05:09:41.583Z  restarting redis
+2026-12-11T05:09:47.097Z  redis is back: healthy  (started 2026-12-11T01:13:56.820164743Z -> 2026-12-11T05:09:41.871670597Z)
+  confirmed record : SURVIVED  (reservation 109 REQ-163 ACCEPTED, seats 1/5)
+  pending message  : MISSING   (XPENDING count=0 first=)
+  real queue       : fanfest:requests length=7, unacked in group processors=0, fanfest:pending:* hashes=0
+------------------------------------------------------------------------
+After all restarts: one more request through the queue
+2026-12-11T05:09:47.849Z  web     XADD id=1796965787624-0 request_key=f6503650-b3ed-489a-8887-9e77849611e0 (same attendee and event: expect REJECTED_DUPLICATE)
+2026-12-11T05:09:47.927Z  db      REQ-168 outcome=REJECTED_DUPLICATE
+  seats now: 1/5 (must still be 1/5)
+------------------------------------------------------------------------
+RESULT: FAIL (1 check(s) failed, see above).
+Clean-up: test event TST-M3-RST-A1E8, attendee TST-9101, their requests, seats, Redis keys and the probe stream are deleted.

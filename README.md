@@ -200,6 +200,38 @@ docker exec reservation_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d
 
 ---
 
+## Milestone 3 tests
+
+Bash scripts that drive the running containers with `docker exec` (no Python
+needed). Start the system first (section 2). Each script uses its own
+`[TEST FIXTURE]` event (`TST-M3-...`) and temporary attendees `TST-9101` to
+`TST-9103`, and deletes them afterwards. Each prints `RESULT: PASS` or
+`RESULT: FAIL` and exits non-zero on failure.
+
+```bash
+bash tests/m3/restart_tests.sh | tee tests/m3/restart_results.txt        # about 30 s; restarts all 4 containers
+bash tests/m3/replication.sh   | tee tests/m3/replication_results.txt    # about 15 s; stops Redis for about 8 s
+bash tests/m3/incident.sh      | tee tests/m3/incident_results.txt       # about 45 s; kills the processor once
+```
+
+| Script | What it does | Doc |
+|---|---|---|
+| [restart_tests.sh](tests/m3/restart_tests.sh) | Makes one confirmed reservation and leaves one message pending, then runs `docker compose restart` on web, processor, db and redis one at a time. After each restart it prints whether both survived. It also prints the Redis persistence settings. | [03_replication.md](Milestone_3/03_replication.md#finding-from-the-restart-test-the-aof-doesnt-replay-multiexec-blocks) (finding) |
+| [replication.sh](tests/m3/replication.sh) | Starts a temporary Redis replica ([docker-compose.replica.yml](docker-compose.replica.yml)), writes labeled keys, reads them on the replica, stops the primary, and shows what the replica still serves. Then it restores everything. | [03_replication.md](Milestone_3/03_replication.md) |
+| [incident.sh](tests/m3/incident.sh) | Kills the processor after the database commit and before XACK, then shows the message being reclaimed and `request_key` preventing a double booking | [04_incident_ric_flair.md](Milestone_3/04_incident_ric_flair.md) |
+
+Results of the runs on 2026-12-11: `restart_results.txt` **FAIL** (the
+confirmed record survived all 4 restarts; the pending probe message was lost
+on the Redis restart, see the finding), `replication_results.txt` **PASS**,
+`incident_results.txt` **PASS**.
+
+Milestone 3 docs: [01 heterogeneous integration](Milestone_3/01_heterogeneous_integration.md),
+[02 syllabus coverage](Milestone_3/02_syllabus_coverage.md),
+[03 replication](Milestone_3/03_replication.md),
+[04 incident](Milestone_3/04_incident_ric_flair.md).
+
+---
+
 ## 4. Stop
 
 ```bash
@@ -269,6 +301,7 @@ docker exec -it reservation_redis redis-cli --user admin --askpass              
 | [sql/](sql/) | Database setup, run in name order on the first start: env check, schema, demo data, roles, passwords |
 | [sql/tests/verify.sql](sql/tests/verify.sql) | Database tests |
 | [tests/m2/](tests/m2/), [sql/m2/](sql/m2/) | Milestone 2 tests T01–T14 (pytest), and the Milestone 2 SQL: Q01–Q03, the index test and the campus fragments (see [Milestone 2 tests](#milestone-2-tests)) |
+| [tests/m3/](tests/m3/), [Milestone_3/](Milestone_3/), [docker-compose.replica.yml](docker-compose.replica.yml) | Milestone 3 restart, replication and incident scripts with their saved output, and the Milestone 3 docs (see [Milestone 3 tests](#milestone-3-tests)) |
 | [Init_DB.py](Init_DB.py) | Reloads the database (Reset Option A) |
 | [docker-compose.yml](docker-compose.yml), [Dockerfile](Dockerfile) | Container setup |
 | [.env.example](.env.example) | Template for `.env` |

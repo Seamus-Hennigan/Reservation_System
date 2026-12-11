@@ -1,0 +1,50 @@
+------------------------------------------------------------------------
+Milestone 3 replication demo   2026-12-11T05:11:01.165Z
+------------------------------------------------------------------------
+2026-12-11T05:11:01.166Z  starting the replica: docker compose -f docker-compose.yml -f docker-compose.replica.yml up -d --no-deps redis-replica
+Replica INFO replication:
+  role:slave
+  master_host:redis
+  master_link_status:up
+  master_sync_in_progress:0
+  slave_repl_offset:229
+Primary INFO replication:
+  role:master
+  connected_slaves:1
+  slave0:ip=172.24.0.6,port=6379,state=online,offset=229,lag=0
+  master_repl_offset:229
+------------------------------------------------------------------------
+Step 2: write labeled test keys on the PRIMARY
+2026-12-11T05:11:07.081Z  primary SET fanfest:m3:repl:label = "M3 replication test written 2026-12-11T05:11:06.920Z"
+2026-12-11T05:11:07.083Z  primary HSET fanfest:m3:repl:hash, XADD fanfest:m3:repl:stream id=1796965867078-0
+2026-12-11T05:11:07.135Z  primary WAIT 1 2000 -> 1 replica(s) acknowledged the writes
+------------------------------------------------------------------------
+Step 3: read the same keys on the REPLICA
+  offsets: primary master_repl_offset=588 replica slave_repl_offset=588 lag=0 bytes
+  GET fanfest:m3:repl:label  -> M3 replication test written 2026-12-11T05:11:06.920Z
+  HGETALL fanfest:m3:repl:hash -> purpose M3 replication test written_at 2026-12-11T05:11:06.975Z
+  XRANGE fanfest:m3:repl:stream -> 1796965867078-0 label M3 replication test entry
+  DBSIZE primary=6 replica=6  (the replica copies every key, not just the test keys)
+  -> replicated: YES
+------------------------------------------------------------------------
+Step 4: stop the PRIMARY (docker compose stop redis)
+2026-12-11T05:11:07.791Z  primary state: exited
+Replica after the primary stopped:
+  role:slave
+  master_link_status:down
+  slave_repl_offset:588
+  master_link_down_since_seconds:2
+  GET fanfest:m3:repl:label -> M3 replication test written 2026-12-11T05:11:06.920Z
+  HGETALL fanfest:m3:repl:hash -> purpose M3 replication test written_at 2026-12-11T05:11:06.975Z
+  XLEN fanfest:requests -> 6  (the replica still has the queue, read-only)
+  -> replica still serves the data: YES (it may be stale from now on)
+  write on the replica: SET ... -> NOPERM User default has no permissions to run the 'set' command
+  (no automatic failover: nothing promotes the replica, and web/processor still point at 'redis')
+------------------------------------------------------------------------
+Step 5: start the primary again
+2026-12-11T05:11:15.381Z  primary is healthy
+  replica link after the primary came back: up
+  primary GET fanfest:m3:repl:label -> M3 replication test written 2026-12-11T05:11:06.920Z
+------------------------------------------------------------------------
+RESULT: PASS. Keys replicated, and the replica kept serving them (read-only) while the primary was down.
+2026-12-11T05:11:15.976Z  clean-up: test keys deleted on the primary, replica container removed

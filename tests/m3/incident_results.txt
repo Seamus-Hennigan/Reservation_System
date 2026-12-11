@@ -1,0 +1,49 @@
+------------------------------------------------------------------------
+Milestone 3 incident: processor stops after COMMIT, before XACK   2026-12-11T05:14:03.261Z
+------------------------------------------------------------------------
+Test event TST-M3-INC-D2FD (capacity 5), attendee TST-9102, request_key 4ee96479-347c-43e7-b4a3-661c683d4d64
+2026-12-11T05:14:05.381Z  db         test lock taken on event TST-M3-INC-D2FD (holds 6 s)
+2026-12-11T05:14:05.667Z  web        XADD fanfest:requests id=1796966045439-0, HSET fanfest:pending:4ee96479-347c-43e7-b4a3-661c683d4d64 status=pending
+2026-12-11T05:14:05.687Z  processor  request.consumed (delivery 1), now waiting for the event lock
+2026-12-11T05:14:05.765Z  db         processor session is waiting: Lock/transactionid
+2026-12-11T05:14:05.823Z  redis      CLIENT PAUSE 30000 WRITE (XACK/DEL/SREM will be held)
+2026-12-11T05:14:09.962Z  db         test lock released
+2026-12-11T05:14:10.051Z  processor  request.decided REQ-170 ACCEPTED (COMMIT done), XACK now blocked
+2026-12-11T05:14:10.127Z  db         row committed: REQ-170 ACCEPTED requested_at=2026-12-11 05:14:05.383+00 seat reserved_at=2026-12-11 05:14:05.383+00
+2026-12-11T05:14:10.346Z  processor  docker kill reservation_processor (SIGKILL) before XACK ran
+2026-12-11T05:14:12.402Z  redis      CLIENT UNPAUSE
+2026-12-11T05:14:13.516Z  redis      message still unacked: id=1796966045439-0 consumer=reservation_processor-1 idle_ms=8015 deliveries=1
+2026-12-11T05:14:13.519Z  redis      pending hash status = pending  (status page still shows the DB result: it reads PostgreSQL first)
+  state now: seats 1/5, rows for the key: 1
+2026-12-11T05:14:13.853Z  processor  container running again (running restarts=0); XAUTOCLAIM takes entries idle > 30 s
+2026-12-11T05:14:40.370Z  processor  request.consumed (delivery 2, reclaimed by XAUTOCLAIM) at 2026-12-11T05:14:39.333Z
+2026-12-11T05:14:40.396Z  processor  request.decided again: REQ-170 ACCEPTED at 2026-12-11T05:14:39.344Z
+2026-12-11T05:14:40.431Z  processor  request.acked at 2026-12-11T05:14:39.344Z
+------------------------------------------------------------------------
+Checks
+  PASS  reservation_request rows for the request_key = 1
+  PASS  seats for the event (reservation rows) = 1
+  PASS  event.reserved_count = 1
+  PASS  request_id on redelivery (same as first) = 170
+  PASS  message still pending in the group = 0
+  PASS  pending hash still in Redis = 0
+------------------------------------------------------------------------
+Timeline (UTC; the processor's own log timestamps are in the lines above)
+  2026-12-11T05:14:05.380Z  db         test lock taken on event TST-M3-INC-D2FD (holds 6 s)
+  2026-12-11T05:14:05.666Z  web        XADD fanfest:requests id=1796966045439-0, HSET fanfest:pending:4ee96479-347c-43e7-b4a3-661c683d4d64 status=pending
+  2026-12-11T05:14:05.686Z  processor  request.consumed (delivery 1), now waiting for the event lock
+  2026-12-11T05:14:05.764Z  db         processor session is waiting: Lock/transactionid
+  2026-12-11T05:14:05.821Z  redis      CLIENT PAUSE 30000 WRITE (XACK/DEL/SREM will be held)
+  2026-12-11T05:14:09.961Z  db         test lock released
+  2026-12-11T05:14:10.050Z  processor  request.decided REQ-170 ACCEPTED (COMMIT done), XACK now blocked
+  2026-12-11T05:14:10.125Z  db         row committed: REQ-170 ACCEPTED requested_at=2026-12-11 05:14:05.383+00 seat reserved_at=2026-12-11 05:14:05.383+00
+  2026-12-11T05:14:10.345Z  processor  docker kill reservation_processor (SIGKILL) before XACK ran
+  2026-12-11T05:14:12.401Z  redis      CLIENT UNPAUSE
+  2026-12-11T05:14:13.515Z  redis      message still unacked: id=1796966045439-0 consumer=reservation_processor-1 idle_ms=8015 deliveries=1
+  2026-12-11T05:14:13.517Z  redis      pending hash status = pending  (status page still shows the DB result: it reads PostgreSQL first)
+  2026-12-11T05:14:13.852Z  processor  container running again (running restarts=0); XAUTOCLAIM takes entries idle > 30 s
+  2026-12-11T05:14:40.369Z  processor  request.consumed (delivery 2, reclaimed by XAUTOCLAIM) at 2026-12-11T05:14:39.333Z
+  2026-12-11T05:14:40.395Z  processor  request.decided again: REQ-170 ACCEPTED at 2026-12-11T05:14:39.344Z
+  2026-12-11T05:14:40.430Z  processor  request.acked at 2026-12-11T05:14:39.344Z
+------------------------------------------------------------------------
+RESULT: PASS. Crash between COMMIT and XACK: the message was reclaimed, and request_key prevented a double booking.
